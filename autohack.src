@@ -1,0 +1,313 @@
+//     \          |         |   |            |
+//    _ \   |   | __|  _ \  |   |  _` |  __| |  /
+//   ___ \  |   | |   (   | ___ | (   | (      <
+// _/    _\\__,_|\__|\___/ _|  _|\__,_|\___|_|\_\
+
+// ===== logs =====
+
+log_level = 0 // 0 => debug, 1 => info, 2 => warn, 3 => error, 4 => critical
+
+debug = function(data)
+    if log_level > 0 then
+        return
+    end if
+    print("<color=#828282>" + current_date + "</color> <color=#ADADAD>DEBUG</color> - " + data)
+end function
+
+info = function(data)
+    if log_level > 1 then
+        return
+    end if
+    print("<color=#828282>" + current_date + "</color> <color=#24D91A>INFO</color> - " + data)
+end function
+
+warn = function(data)
+    if log_level > 2 then
+        return
+    end if
+    print("<color=#828282>" + current_date + "</color> <color=#EB9315>WARN</color> - " + data)
+end function
+
+error = function(data)
+    if log_level > 3 then
+        return
+    end if
+    print("<color=#828282>" + current_date + "</color> <color=#EB2E15>ERROR</color> - " + data)
+end function
+
+crit = function(data)
+    exit("<color=#828282>" + current_date + "</color> <b><color=#FF1F00>CRITICAL</color></b> - " + data)
+end function
+
+// ===== include libs =====
+
+xplt = include_lib("/lib/metaxploit.so")
+if not xplt then
+    xplt = include_lib(current_path + "/metaxploit.so")
+end if
+if not xplt then crit("Could not find metaxploit.so in /lib/metaxploit.so or " + current_path + "/metaxploit.so !")
+
+crypto = include_lib("/lib/crypto.so")
+if not crypto then
+    crypto = include_lib(current_path + "/crypto.so")
+end if
+if not crypto then info("crypto.so library not found. Won't be able to crack passwords in case of File Disclosure")
+
+// ===== style =====
+
+LIB_S = "<color=#1525D1>"
+LIB_E = "</color>"
+
+IP_S = "<b><color=#9F15D1>"
+IP_E = "</color></b>"
+
+PORT_S = "<color=#D11576>"
+PORT_E = "</color>"
+
+IPPORT_S = "<b><color=#DEE825>"
+IPPORT_E = "</color></b>"
+
+ADDR_S = "<color=#7CE82C>"
+ADDR_E = "</color>"
+
+VAL_S = "<color=#D6831C>"
+VAL_E = "</color>"
+
+// ===== handle attack output: shell =====
+
+handle_shell = function(shell)
+    info("Making shell interactive")
+    shell.start_terminal
+end function
+
+// ===== handle attack output: file =====
+
+handle_file = function(file, depth=0)
+    info("Retreiving file informations")
+    info("File name                     <b>" + ("-" * depth) + " " + file.name + "</b>")
+
+    if file.is_folder then
+        info("Is file a folder ?            <b><color=#00FF00>yes</color></b>")
+    else
+        info("Is file a folder ?            <b><color=#FF0000>no</color></b>")
+    end if
+
+    if file.is_symlink then
+        info("Is file a symlink ?           <b><color=#00FF00>yes</color></b>")
+    else
+        info("Is file a symlink ?           <b><color=#FF0000>no</color></b>")
+    end if
+
+    if file.is_binary then
+        info("Is file binary ?              <b><color=#00FF00>yes</color></b>")
+        info("Can file be imported ?        <b>" + file.allow_import + "</b>")
+    else
+        info("Is file binary ?              <b><color=#FF0000>no</color></b>")
+    end if
+
+    if file.is_folder then
+        
+    end if
+
+    if depth == 0 then
+        info("Press enter once you have taken those informations in account")
+        user_input("> ")
+    end if
+end function
+
+// ===== attack exploit =====
+
+attack_exploit = function(lib, addr, val, args="")
+    line = "Exploiting " + LIB_S + lib.lib_name + " v" + lib.version + LIB_E + " with " + VAL_S + val + VAL_E + " @ address " + ADDR_S + addr + ADDR_E
+    if args != "" then
+        line = line + " with argument <b>" + args + "</b>"
+    end if
+    info(line)
+    return lib.overflow(addr, val, args)
+end function
+
+// ===== attack address =====
+
+extract_value = function(line)
+    parts = line.split(". Buffer overflow.")
+    if parts.len == 1 then
+        return null
+    end if
+    return parts[0].split(" ")[-1].remove("<b>").remove("</b>")
+end function
+
+attack_address = function(lib, addr)
+    for exploit in xplt.scan_address(lib, addr).split("\n\n")
+        lines = exploit.split("\n")
+        index = 0
+
+        while lines[index][-3:] == "..."
+            debug(lines[index])
+            index = index + 1
+        end while
+        
+        val = extract_value(lines[index])
+
+        if not val then
+            continue
+        end if
+
+        info("Retreived target value for address " + ADDR_S + addr + ADDR_E + ": " + VAL_S + val + VAL_E)
+        index = index + 1
+
+        if lines.hasIndex(index) then
+            warn("This exploit have the following constraints:")
+            while lines.hasIndex(index)
+                warn("  " + lines[index])
+                index = index + 1
+            end while
+        end if
+
+        output = attack_exploit(lib, addr, val)
+        if not output then
+            warn("Default overflow failed. Trying to overwrite password to ""<color=#0000ff>password</color>"".")
+            output = attack_exploit(lib, addr, val, "password")
+        end if
+
+        if output then
+            info("==== <b><color=#00FF00>ATTACK SUCCESSFULL</color></b> ====")
+            info("Attack output type: <b><color=#00FF00>" + typeof(output) + "</color></b>")
+            if typeof(output) == "shell" then
+                handle_shell(output)
+            else if typeof(output) == "file" then
+                handle_file(output)
+            end if
+        end if
+    end for
+end function
+
+// ===== attack port =====
+
+get_scan_output = function(lib)
+    if lib.is_patched then
+        return xplt.scan(lib)
+    end if
+
+    cache_name = "autohack_cache"
+    cache_path = current_path + "/" + cache_name
+    cache_file = lib.lib_name + "-v" + lib.version
+    cache_file_path = cache_path + "/" + cache_file
+
+    cache = get_shell.host_computer.File(cache_file_path)
+    if cache then
+        return cache.get_content.split("\n")
+    end if
+
+    scan_output = xplt.scan(lib)
+
+    mkdir = create_folder(current_path, cache_name)
+    if mkdir != null and mkdir != 1 then
+        error("Error creating cache dir <b>" + cache_name + "</b>: " + mkdir)
+    end if
+
+    touch = get_shell.host_computer.touch(cache_path, cache_file)
+    if touch == true then
+        get_shell.host_computer.File(cache_file_path).set_content("\n".join(scan_output))
+    else
+        error("Error creating cache file <b>" + cache_file + "</b>: " + touch)
+    end if
+
+    return scan_output
+end function
+
+attack_port = function(net)
+    lib = net.dump_lib
+    info("Dumped lib " + LIB_S + lib.lib_name + " v" + lib.version + LIB_E)
+    for addr in get_scan_output(lib)
+        info("Scanning for vulnerabilities on lib " + LIB_S + lib.lib_name + " v" + lib.version + LIB_E + " @ address " + ADDR_S + addr + ADDR_E)
+        attack_address(lib, addr)
+    end for
+end function
+
+// ===== attack ip =====
+
+attack = function(ip)
+    warn("Starting attack scan against IP " + IP_S + ip + IP_E)
+
+    if not is_valid_ip(ip) then
+        error("IP " + IP_S + ip + IP_E + " is <b>invalid</b>")
+        return
+    end if
+
+    isLan = is_lan_ip(ip)
+    if isLan then
+        router = get_router;
+    else
+        router = get_router(ip)
+    end if
+
+    if router == null then
+        error("IP " + IP_S + ip + IP_E + " is <b>not found</b>")
+        return
+    end if
+
+    info("Starting port scan against IP " + IP_S + ip + IP_E)
+    
+    if not isLan then
+        ports = router.used_ports
+    else
+        ports = router.device_ports(ip)
+    end if
+
+    if ports == null then
+        error("IP " + IP_S + ip + IP_E + " is <b>not found</b>")
+        return
+    end if
+
+    if typeof(ports) == "string" then
+        error("Port scan output: " + ports)
+        return
+    end if
+
+    info("Found <color=#27D4E6>" + ports.len + "</color> ports on IP " + IP_S + ip + IP_E)
+
+    ports.push(0)
+
+    for port in ports
+        portNb = 0
+
+        if typeof(port) != "number" then
+            portNb = port.port_number
+            service_info = router.port_info(port)
+            lan_ips = port.get_lan_ip
+            port_status = "open"
+            if (port.is_closed and not isLan) then
+                port_status = "closed"
+            end if
+
+            warn("Port " + PORT_S + portNb + PORT_E + ": " + port_status + " | " + service_info + " | " + IP_S + lan_ips + IP_E)
+        end if
+
+        net = xplt.net_use(ip, portNb)
+        if not net then
+            error("Error connecting to " + IPPORT_S + ip + ":" + portNb + IPPORT_E)
+        else
+            info("Starting attack against " + IPPORT_S + ip + ":" + portNb + IPPORT_E)
+            attack_port(net)
+        end if
+    end for
+end function
+
+// ===== main =====
+
+print("<color=#9C08A6>    \          |         |   |            |</color>")
+print("<color=#9C08A6>   _ \   |   | __|  _ \  |   |  _` |  __| |  /</color>")
+print("<color=#9C08A6>  ___ \  |   | |   (   | ___ | (   | (      <</color>")
+print("<color=#9C08A6>_/    _\\__,_|\__|\___/ _|  _|\__,_|\___|_|\_\</color>")
+print("By <b><color=#FF9300>Tech0ne</color></b>")
+print("")
+
+if params.len == 0 then crit("Usage: autohack <target ip> [target ip] [target ip] [...]")
+if not get_shell.host_computer.is_network_active then crit("No internet access.")
+
+for ip in params
+    if ip == "127.0.0.1" then ip = get_shell.host_computer.local_ip
+    attack(ip)
+end for
+
+info("Finished attacks")

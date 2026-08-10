@@ -3,9 +3,15 @@
 //   ___ \  |   | |   (   | ___ | (   | (      <
 // _/    _\\__,_|\__|\___/ _|  _|\__,_|\___|_|\_\
 
-// ===== logs =====
+// ===== configs =====
 
 log_level = 0 // 0 => debug, 1 => info, 2 => warn, 3 => error, 4 => critical
+
+// ===== globals =====
+
+attack_type_local = 0
+
+// ===== logs =====
 
 debug = function(data)
     if log_level > 0 then
@@ -41,17 +47,26 @@ end function
 
 // ===== include libs =====
 
-xplt = include_lib("/lib/metaxploit.so")
-if not xplt then
-    xplt = include_lib(current_path + "/metaxploit.so")
-end if
-if not xplt then crit("Could not find metaxploit.so in /lib/metaxploit.so or " + current_path + "/metaxploit.so !")
+cur_path = program_path.split("/")[:-1].join("/")
 
-crypto = include_lib("/lib/crypto.so")
-if not crypto then
-    crypto = include_lib(current_path + "/crypto.so")
+xplt_path = "/lib/metaxploit.so"
+xplt = include_lib(xplt_path)
+if not xplt then
+    xplt_path = cur_path + "/metaxploit.so"
+    xplt = include_lib(xplt_path)
 end if
-if not crypto then info("crypto.so library not found. Won't be able to crack passwords in case of File Disclosure")
+if not xplt then crit("Could not find metaxploit.so in /lib/metaxploit.so or " + cur_path + "/metaxploit.so !")
+
+crypto_path = "/lib/crypto.so"
+crypto = include_lib(crypto_path)
+if not crypto then
+    crypto_path = cur_path + "/crypto.so"
+    crypto = include_lib(crypto_path)
+end if
+if not crypto then
+    crypto_path = ""
+    info("crypto.so library not found. Won't be able to crack passwords in case of File Disclosure")
+end if
 
 // ===== style =====
 
@@ -75,9 +90,34 @@ VAL_E = "</color>"
 
 // ===== handle attack output: shell =====
 
-handle_shell = function(shell)
-    info("Making shell interactive")
+guess_cwd = function(shell)
+    warn("With the current functioning of the API, we can't retreive the home automaticly")
+    info("<b>Please retreive the cwd using the ""pwd"" command, and paste it bellow</b>")
     shell.start_terminal
+    return user_input("> ")
+end function
+
+handle_shell = function(shell)
+    if attack_type_local == 1 then
+        info("Making shell interactive")
+        shell.launch("/bin/pwd", "")
+        shell.start_terminal
+    else
+        warn("Attempting privilege escalation remotely")
+        info("Sending current running program " + program_path + " to remote shell")
+        remote_cwd = guess_cwd(shell)
+        info("Thanks. Uploading " + LIB_S + xplt_path + LIB_E)
+        get_shell.scp(xplt_path, remote_cwd, shell)
+        if crypto_path != "" then
+            info("Uploading " + LIB_S + crypto_path + LIB_E)
+            get_shell.scp(crypto_path, remote_cwd, shell)
+        end if
+        info("Uploading self")
+        get_shell.scp(program_path, remote_cwd, shell)
+        info("Starting remote process")
+        shell.launch(remote_cwd + "/" + program_path.split("/")[-1], "local")
+        info("Remote process ran")
+    end if
 end function
 
 // ===== handle attack output: file =====
@@ -171,17 +211,19 @@ attack_address = function(lib, addr)
 
         if output then
             info("==== <b><color=#00FF00>ATTACK SUCCESSFULL</color></b> ====")
-            info("Attack output type: <b><color=#00FF00>" + typeof(output) + "</color></b>")
+            info("Attack output type    : <b><color=#00FF00>" + typeof(output) + "</color></b>")
             if typeof(output) == "shell" then
                 handle_shell(output)
             else if typeof(output) == "file" then
                 handle_file(output)
+            else if typeof(output) == "number" then
+                info("Attack output value   : " + output)
             end if
         end if
     end for
 end function
 
-// ===== attack port =====
+// ===== attack lib =====
 
 get_scan_output = function(lib)
     if lib.is_patched then
@@ -189,7 +231,7 @@ get_scan_output = function(lib)
     end if
 
     cache_name = "autohack_cache"
-    cache_path = current_path + "/" + cache_name
+    cache_path = cur_path + "/" + cache_name
     cache_file = lib.lib_name + "-v" + lib.version
     cache_file_path = cache_path + "/" + cache_file
 
@@ -200,14 +242,14 @@ get_scan_output = function(lib)
 
     scan_output = xplt.scan(lib)
 
-    mkdir = create_folder(current_path, cache_name)
+    mkdir = create_folder(cur_path, cache_name)
     if mkdir != null and mkdir != 1 then
         error("Error creating cache dir <b>" + cache_name + "</b>: " + mkdir)
     end if
 
     touch = get_shell.host_computer.touch(cache_path, cache_file)
     if touch == true then
-        get_shell.host_computer.File(cache_file_path).set_content("\n".join(scan_output))
+        get_shell.host_computer.File(cache_file_path).set_content(scan_output.join("\n"))
     else
         error("Error creating cache file <b>" + cache_file + "</b>: " + touch)
     end if
@@ -215,13 +257,24 @@ get_scan_output = function(lib)
     return scan_output
 end function
 
-attack_port = function(net)
-    lib = net.dump_lib
-    info("Dumped lib " + LIB_S + lib.lib_name + " v" + lib.version + LIB_E)
+attack_lib = function(lib)
+    info("Attacking lib " + LIB_S + lib.lib_name + " v" + lib.version + LIB_E)
     for addr in get_scan_output(lib)
         info("Scanning for vulnerabilities on lib " + LIB_S + lib.lib_name + " v" + lib.version + LIB_E + " @ address " + ADDR_S + addr + ADDR_E)
         attack_address(lib, addr)
     end for
+end function
+
+// ===== attack port =====
+
+attack_port = function(net)
+    lib = net.dump_lib
+    if not lib then
+        error("Error retreiving lib")
+        return
+    end if
+    info("Dumped lib " + LIB_S + lib.lib_name + " v" + lib.version + LIB_E)
+    attack_lib(lib)
 end function
 
 // ===== attack ip =====
@@ -293,6 +346,21 @@ attack = function(ip)
     end for
 end function
 
+// ===== attack local =====
+
+attack_local = function()
+    warn("Starting attack against local libs")
+    for file in get_shell.host_computer.File("/lib").get_files
+        info("Trying to attack local lib " + LIB_S + file.path + LIB_E)
+        lib = xplt.load(file.path)
+        if not lib then
+            error("Error opening lib " + LIB_S + file.path + LIB_E)
+            continue
+        end if
+        attack_lib(lib)
+    end for
+end function
+
 // ===== main =====
 
 print("<color=#9C08A6>    \          |         |   |            |</color>")
@@ -305,9 +373,17 @@ print("")
 if params.len == 0 then crit("Usage: autohack <target ip> [target ip] [target ip] [...]")
 if not get_shell.host_computer.is_network_active then crit("No internet access.")
 
-for ip in params
-    if ip == "127.0.0.1" then ip = get_shell.host_computer.local_ip
-    attack(ip)
+for param in params
+    if param == "127.0.0.1" then param = get_shell.host_computer.local_ip
+    if param == "local" then
+        attack_type_local = 1
+        attack_local
+
+        crit("Attacked local. Exiting")
+    else
+        attack(param)
+    end if
+    index = index + 1
 end for
 
 info("Finished attacks")
